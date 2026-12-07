@@ -37,9 +37,10 @@ export async function sendTemplateEmail(
   to: string,
   options: SendTemplateEmailOptions = {}
 ): Promise<SendTemplateEmailResult> {
+  const resendKey = process.env['RESEND_API_KEY']
   const apiKey = process.env['LOVABLE_API_KEY']
-  if (!apiKey) {
-    throw new Error('LOVABLE_API_KEY is not configured')
+  if (!resendKey && !apiKey) {
+    throw new Error('Neither RESEND_API_KEY nor LOVABLE_API_KEY is configured')
   }
 
   const template = TEMPLATES[templateName]
@@ -65,6 +66,35 @@ export async function sendTemplateEmail(
       ? template.subject(templateData)
       : template.subject
 
+  const from = process.env['EMAIL_FROM'] || `${SITE_NAME} <noreply@${FROM_DOMAIN}>`
+  const replyTo = options.replyTo || 'suporte@arsenalmed.com.br'
+
+  // Self-hosted: send directly through Resend when RESEND_API_KEY is set.
+  if (resendKey) {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+        'Idempotency-Key': options.idempotencyKey || crypto.randomUUID(),
+      },
+      body: JSON.stringify({
+        from,
+        to: [recipient],
+        subject,
+        html,
+        text,
+        reply_to: replyTo,
+        tags: [{ name: 'template', value: templateName.replace(/[^a-zA-Z0-9_-]/g, '_') }],
+      }),
+    })
+    if (!res.ok) {
+      const body = await res.text().catch(() => '')
+      throw new Error(`Resend error ${res.status}: ${body}`)
+    }
+    return { sent: true }
+  }
+
   try {
     await sendLovableEmail(
       {
@@ -79,7 +109,7 @@ export async function sendTemplateEmail(
         idempotency_key: options.idempotencyKey || crypto.randomUUID(),
         reply_to: options.replyTo || 'suporte@arsenalmed.com.br',
       },
-      { apiKey, sendUrl: process.env['LOVABLE_SEND_URL'] }
+      { apiKey: apiKey!, sendUrl: process.env['LOVABLE_SEND_URL'] }
     )
   } catch (error) {
     if (error instanceof EmailAPIError && error.code === 'recipient_suppressed') {
